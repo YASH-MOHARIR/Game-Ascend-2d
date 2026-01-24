@@ -5,15 +5,17 @@ import * as Tone from 'tone';
 interface Skin { name: string; hue: number; }
 interface Particle { x: number; y: number; vx?: number; vy?: number; size: number; life: number; color: string; type: string; }
 interface FallingPiece { x: number; y: number; width: number; color: string; vy: number; vr: number; rot: number; }
-interface AmbientParticle { x: number; y: number; size: number; speed: number; opacity: number; wobble: number; }
+interface AmbientParticle { x: number; y: number; size: number; speed: number; opacity: number; opacitySpeed: number; wobble: number; }
 interface StackBlock { x: number; width: number; }
 interface MovingBlock { x: number; width: number; dir: number; floatY: number; }
+interface LeaderboardEntry { name: string; score: number; date: number; }
 
 interface GameState {
   running: boolean; over: boolean; stack: StackBlock[]; moving: MovingBlock | null;
   speed: number; baseWidth: number; barHeight: number; gap: number; baseHue: number;
   particles: Particle[]; falling: FallingPiece[]; ambient: AmbientParticle[];
   scroll: number; targetScroll: number; shake: number; zoom: number; targetZoom: number; combo: number; glowPulse: number;
+  canvasW: number; canvasH: number;
 }
 
 // Audio
@@ -39,7 +41,8 @@ const G: GameState = {
   running: false, over: false, stack: [], moving: null,
   speed: 3, baseWidth: 150, barHeight: 24, gap: 0, baseHue: 15,
   particles: [], falling: [], ambient: [],
-  scroll: 0, targetScroll: 0, shake: 0, zoom: 1, targetZoom: 1, combo: 0, glowPulse: 0
+  scroll: 0, targetScroll: 0, shake: 0, zoom: 1, targetZoom: 1, combo: 0, glowPulse: 0,
+  canvasW: window.innerWidth, canvasH: window.innerHeight
 };
 
 // Themes
@@ -62,13 +65,29 @@ export default function App() {
   const [combo, setCombo] = useState(0);
   const [bestCombo, setBestCombo] = useState(0);
   const [showPerfect, setShowPerfect] = useState(false);
-  const [leaderboard, setLeaderboard] = useState<number[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [screenPulse, setScreenPulse] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [selectedSkin, setSelectedSkin] = useState(() => Math.floor(Math.random() * 16));
+  const [playerName, setPlayerName] = useState('');
+  const [nameSubmitted, setNameSubmitted] = useState(false);
+
+  // Load leaderboard on mount
+  useEffect(() => {
+    const saved = localStorage.getItem('ascend_leaderboard');
+    if (saved) {
+      try { setLeaderboard(JSON.parse(saved)); } catch(e) {}
+    }
+  }, []);
+
+  // Save leaderboard whenever it changes
+  useEffect(() => {
+    localStorage.setItem('ascend_leaderboard', JSON.stringify(leaderboard));
+  }, [leaderboard]);
 
   const resetGame = useCallback(() => {
     const w = window.innerWidth, h = window.innerHeight;
+    G.canvasW = w; G.canvasH = h;
     Object.assign(G, {
       running: true, over: false, baseHue: skins[selectedSkin].hue,
       speed: 3, scroll: 0, targetScroll: 0, shake: 0, zoom: 1, targetZoom: 1,
@@ -78,35 +97,43 @@ export default function App() {
       ambient: Array.from({ length: 30 }, () => ({
         x: Math.random() * w, y: Math.random() * h,
         size: 2 + Math.random() * 4, speed: 0.2 + Math.random() * 0.3,
-        opacity: 0.2 + Math.random() * 0.4, wobble: Math.random() * Math.PI * 2
+        opacity: 0.2 + Math.random() * 0.4, opacitySpeed: (Math.random()-0.5)*0.01, wobble: Math.random() * Math.PI * 2
       }))
     });
     Audio.init().then(() => Audio.start());
   }, [selectedSkin]);
 
-  const handleTap = useCallback(async () => {
+  const handleStart = useCallback(async (e?: React.MouseEvent) => {
+    e?.stopPropagation();
     if (showSettings) return;
-    
-    if (!started) {
-      await Audio.init();
-      G.baseHue = skins[selectedSkin].hue;
-      setStarted(true); setGameOver(false); setScore(0); setCombo(0);
-      resetGame();
-      return;
-    }
-    
-    if (gameOver) {
-      const newSkin = Math.floor(Math.random() * skins.length);
-      setSelectedSkin(newSkin);
-      G.baseHue = skins[newSkin].hue;
-      setGameOver(false); setScore(0); setCombo(0);
-      resetGame();
-      return;
-    }
+    await Audio.init();
+    G.baseHue = skins[selectedSkin].hue;
+    setStarted(true); setGameOver(false); setScore(0); setCombo(0); setNameSubmitted(false); setPlayerName('');
+    resetGame();
+  }, [showSettings, selectedSkin, resetGame]);
+
+  const updateLeaderboard = useCallback((finalScore: number) => {
+    // Only preliminary add, name comes later. But if we want to show it immediately...
+    // Actually, we'll wait for the name input if the score is good enough.
+    // For now, let's just trigger the Game Over state.
+  }, []);
+
+  const submitName = () => {
+    if (!playerName.trim()) return;
+    setLeaderboard(prev => {
+      const newEntry = { name: playerName.trim().substring(0, 10), score, date: Date.now() };
+      const next = [...prev, newEntry].sort((a, b) => b.score - a.score).slice(0, 50); // Keep top 50
+      return next;
+    });
+    setNameSubmitted(true);
+  };
+
+  const handleTap = useCallback(async () => {
+    if (showSettings || !started || gameOver) return;
     
     if (!G.moving || G.over) return;
     
-    const w = window.innerWidth, h = window.innerHeight;
+    const w = G.canvasW, h = G.canvasH;
     const prev = G.stack[G.stack.length - 1], m = G.moving;
     const frozenX = m.x;
     const mL = frozenX - m.width/2, mR = frozenX + m.width/2;
@@ -120,7 +147,7 @@ export default function App() {
       G.moving = null; G.shake = 20; G.over = true;
       G.targetZoom = Math.max(0.35, (h * 0.6) / (G.stack.length * (G.barHeight + G.gap) || 1));
       Audio.over();
-      setLeaderboard(prev => [...prev, G.stack.length - 1].sort((a,b) => b-a).slice(0, 5));
+      // Only set game over here, don't auto-add to leaderboard yet
       setGameOver(true);
       return;
     }
@@ -155,7 +182,7 @@ export default function App() {
     const last = G.stack[G.stack.length - 1];
     const dir = G.stack.length % 2 === 0 ? 1 : -1;
     G.moving = { x: dir === 1 ? 50 : w - 50, width: last.width, dir, floatY: 50 };
-  }, [started, gameOver, resetGame, showSettings, selectedSkin]);
+  }, [started, gameOver, resetGame, showSettings]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -163,10 +190,29 @@ export default function App() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     
+    // Resize handler
+    const handleResize = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      canvas.width = w;
+      canvas.height = h;
+      G.canvasW = w;
+      G.canvasH = h;
+      // If idle/falling moving block, keep it on screen? 
+      // Simplified: Just ensure stack is centered if we were to support that, but currently stack is absolute positioned X=coords.
+      // We might want to re-center the base stack if it's the very beginning.
+      if (G.stack.length === 0) G.stack.push({ x: w/2, width: G.baseWidth });
+      else if (G.stack.length === 1 && !G.started) G.stack[0].x = w/2;
+    };
+    window.addEventListener('resize', handleResize);
+    handleResize();
+    
     const loop = () => {
       try {
-        const w = canvas.width = window.innerWidth, h = canvas.height = window.innerHeight;
-        
+        const w = G.canvasW, h = G.canvasH;
+        // Ensure canvas matches internal state if something got desynced or on first run
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+
         const grad = ctx.createLinearGradient(0, 0, w * 0.5, h);
         grad.addColorStop(0, `hsl(${G.baseHue || 15}, 40%, 85%)`);
         grad.addColorStop(0.5, `hsl(${((G.baseHue || 15) + 30) % 360}, 45%, 82%)`);
@@ -195,6 +241,10 @@ export default function App() {
           
           for (const p of G.ambient) {
             p.y -= p.speed; p.wobble += 0.02; p.x += Math.sin(p.wobble) * 0.3;
+            // Pulse opacity
+            p.opacity += p.opacitySpeed;
+            if (p.opacity > 0.6 || p.opacity < 0.2) p.opacitySpeed *= -1;
+            
             if (p.y < -10) { p.y = h + 10; p.x = Math.random() * w; }
             ctx.globalAlpha = p.opacity * 0.5;
             ctx.fillStyle = '#fff';
@@ -223,6 +273,7 @@ export default function App() {
       requestAnimationFrame(loop);
     };
     loop();
+    return () => window.removeEventListener('resize', handleResize);
   }, []);
 
   useEffect(() => {
@@ -231,14 +282,16 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [handleTap]);
 
-  const highScore = leaderboard[0] || 0;
+  const highScore = leaderboard.length > 0 ? leaderboard[0].score : 0;
+  const isNewRecord = score > highScore && score > 0;
+  const canEnterName = score > 0 && !nameSubmitted && (leaderboard.length < 50 || score > leaderboard[leaderboard.length - 1].score);
 
   return (
     <div className={`w-full h-screen select-none touch-none relative overflow-hidden transition-transform duration-150 ${screenPulse ? 'scale-[1.02]' : ''}`} onPointerDown={handleTap}>
-      <canvas ref={canvasRef} className="absolute inset-0" />
+      <canvas ref={canvasRef} className="absolute inset-0 block" />
       
       {started && !gameOver && (
-        <button onClick={e => { e.stopPropagation(); setShowSettings(true); }} className="absolute top-4 right-4 z-30 w-10 h-10 rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center">
+        <button onClick={e => { e.stopPropagation(); setShowSettings(true); }} className="absolute top-4 right-4 z-30 w-10 h-10 rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center hover:bg-white/30 transition-colors">
           <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
         </button>
       )}
@@ -266,12 +319,16 @@ export default function App() {
           <h1 className="text-7xl font-black text-white tracking-tight mb-2" style={{ textShadow: '0 4px 20px rgba(0,0,0,0.2)' }}>ASCEND</h1>
           <p className="text-white/60 text-sm mb-1">2D</p>
           <div className="h-1 w-24 rounded-full bg-white/60 mb-8" />
-          <p className="text-white/90 text-lg mb-12 font-medium">Tap to place blocks perfectly</p>
-          <div className="w-16 h-16 rounded-full bg-white/30 backdrop-blur flex items-center justify-center mb-4 animate-pulse">
-            <svg className="w-8 h-8 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-          </div>
-          <p className="text-white/80">Tap to Start</p>
-          {highScore > 0 && <div className="absolute bottom-12 text-white/70">Best: <span className="font-bold text-white">{highScore}</span></div>}
+          <p className="text-white/90 text-lg mb-12 font-medium">Accumulate the highest stack</p>
+          <button 
+            onClick={handleStart}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="w-24 h-24 rounded-full bg-white/30 backdrop-blur-md flex items-center justify-center mb-10 hover:bg-white/40 transition-all hover:scale-105 active:scale-95 group shadow-lg ring-4 ring-white/20"
+          >
+            <svg className="w-10 h-10 text-white fill-current translate-x-1" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          
+          {highScore > 0 && <div className="absolute bottom-12 text-white/70">High Score: <span className="font-bold text-white">{highScore}</span></div>}
         </div>
       )}
       
@@ -283,25 +340,63 @@ export default function App() {
       )}
       
       {gameOver && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center z-20 bg-black/20 backdrop-blur-sm">
-          <div className="bg-white/95 backdrop-blur-md rounded-3xl p-6 mx-4 max-w-sm w-full shadow-2xl text-center">
-            <div className="text-5xl mb-2">😅</div>
-            <h2 className="text-3xl font-black text-gray-800 mb-1">Game Over</h2>
-            <div className="my-4"><div className="text-5xl font-black text-gray-800">{score}</div><div className="text-gray-500 text-sm mt-1">SCORE</div></div>
-            {score === highScore && score > 0 && <div className="bg-gradient-to-r from-yellow-400 to-orange-400 text-white px-4 py-2 rounded-full text-sm font-bold mb-4 inline-block">🎉 NEW BEST!</div>}
-            {leaderboard.length > 0 && (
-              <div className="bg-gray-100 rounded-2xl p-4 mb-4">
-                <div className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-2">Leaderboard</div>
+        <div className="absolute inset-0 flex flex-col items-center justify-center z-20 bg-black/30 backdrop-blur-sm" onPointerDown={(e) => e.stopPropagation()}>
+          <div className="bg-white/95 backdrop-blur-md rounded-3xl p-6 mx-4 max-w-sm w-full shadow-2xl text-center max-h-[90vh] overflow-hidden flex flex-col">
+            <div className="shrink-0">
+              <div className="text-5xl mb-2">😅</div>
+              <h2 className="text-3xl font-black text-gray-800 mb-1">Game Over</h2>
+              <div className="my-4"><div className="text-5xl font-black text-gray-800">{score}</div><div className="text-gray-500 text-sm mt-1">SCORE</div></div>
+              
+              {canEnterName ? (
+                <div className="mb-4 animate-fade-in">
+                  <p className="text-sm font-bold text-yellow-600 mb-2">New High Score!</p>
+                  <div className="flex gap-2">
+                    <input 
+                      autoFocus
+                      maxLength={10}
+                      placeholder="Your Name" 
+                      value={playerName} 
+                      onChange={e => setPlayerName(e.target.value)}
+                      onKeyDown={e => e.key === 'Enter' && submitName()}
+                      className="bg-gray-100 rounded-xl px-4 py-2 w-full font-bold text-gray-700 outline-none focus:ring-2 focus:ring-yellow-400"
+                    />
+                    <button onClick={submitName} className="bg-yellow-400 hover:bg-yellow-500 text-white px-4 rounded-xl font-bold transition-colors">OK</button>
+                  </div>
+                </div>
+              ) : (
+                 <button 
+                  onClick={handleStart} 
+                  className="w-full py-3 bg-gray-800 hover:bg-gray-700 text-white rounded-xl font-bold shadow-lg transform transition-all active:scale-95 mb-6 flex items-center justify-center gap-2"
+                >
+                  <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/></svg>
+                  PLAY AGAIN
+                </button>
+              )}
+            </div>
+
+            <div className="overflow-y-auto flex-1 bg-gray-50 rounded-2xl p-4 border-inner">
+              <div className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-3 sticky top-0 bg-gray-50 pb-2 border-b">Leaderboard</div>
+              {leaderboard.length === 0 ? (
+                <div className="text-gray-400 text-sm py-4">No scores yet. Be the first!</div>
+              ) : (
                 <div className="space-y-1">
-                  {leaderboard.map((s, i) => {
-                    const medals = ['🥇', '🥈', '🥉'], isCurrent = s === score && leaderboard.indexOf(score) === i;
-                    return (<div key={i} className={`flex items-center justify-between px-3 py-2 rounded-lg ${isCurrent ? 'bg-yellow-100' : 'bg-white'}`}><div className="flex items-center gap-2"><span className="w-6">{i < 3 ? medals[i] : <span className="text-gray-400 text-sm">{i+1}</span>}</span><span className={`font-bold ${isCurrent ? 'text-yellow-600' : 'text-gray-700'}`}>{s}</span></div>{isCurrent && <span className="text-xs bg-yellow-200 text-yellow-700 px-2 py-0.5 rounded-full font-bold">NOW</span>}</div>);
+                  {leaderboard.map((entry, i) => {
+                    const isMedal = i < 3;
+                    const medals = ['🥇', '🥈', '🥉'];
+                    return (
+                      <div key={i} className="flex items-center justify-between px-3 py-2 bg-white rounded-lg shadow-sm border border-gray-100">
+                        <div className="flex items-center gap-3">
+                          <span className={`w-6 font-bold text-center ${isMedal ? 'text-xl' : 'text-gray-400 text-sm'}`}>{isMedal ? medals[i] : i + 1}</span>
+                          <span className="font-bold text-gray-700 truncate max-w-[120px]">{entry.name}</span>
+                        </div>
+                        <span className="font-mono font-bold text-gray-800">{entry.score}</span>
+                      </div>
+                    );
                   })}
                 </div>
-              </div>
-            )}
-            <div className="flex justify-center gap-6 mb-4 text-sm"><div><div className="text-xl font-bold text-gray-700">{highScore}</div><div className="text-gray-500">Best</div></div><div><div className="text-xl font-bold text-gray-700">{bestCombo}x</div><div className="text-gray-500">Best Combo</div></div></div>
-            <p className="text-gray-500 animate-pulse">Tap anywhere to retry</p>
+              )}
+            </div>
+            
           </div>
         </div>
       )}
