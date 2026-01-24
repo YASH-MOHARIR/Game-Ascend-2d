@@ -135,6 +135,12 @@ export default function App() {
     
     const w = G.canvasW, h = G.canvasH;
     const prev = G.stack[G.stack.length - 1], m = G.moving;
+    
+    // Snap forgiveness (3px)
+    if (Math.abs(m.x - prev.x) <= 3) {
+      m.x = prev.x;
+    }
+    
     const frozenX = m.x;
     const mL = frozenX - m.width/2, mR = frozenX + m.width/2;
     const pL = prev.x - prev.width/2, pR = prev.x + prev.width/2;
