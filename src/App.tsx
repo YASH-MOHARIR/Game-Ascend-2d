@@ -190,6 +190,26 @@ export default function App() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     
+    // Gradient Cache
+    let cachedGrad: CanvasGradient | null = null;
+    let cachedW = 0, cachedH = 0, cachedHue = -1;
+
+    const updateGradient = (w: number, h: number, hue: number) => {
+      if (w === cachedW && h === cachedH && hue === cachedHue && cachedGrad) return cachedGrad;
+      const g = ctx.createLinearGradient(0, 0, w * 0.5, h);
+      g.addColorStop(0, `hsl(${hue}, 40%, 85%)`);
+      g.addColorStop(0.5, `hsl(${(hue + 30) % 360}, 45%, 82%)`);
+      g.addColorStop(1, `hsl(${(hue + 60) % 360}, 40%, 80%)`);
+      cachedGrad = g; cachedW = w; cachedH = h; cachedHue = hue;
+      return g;
+    };
+
+    // Helper functions moved out of loop
+    const drawBar = (x: number, y: number, bw: number, i: number, baseHue: number) => { 
+        ctx.fillStyle = `hsl(${(baseHue + i * 6) % 360}, 55%, 72%)`; 
+        ctx.fillRect(x - bw/2, y, bw, G.barHeight); 
+    };
+
     // Resize handler
     const handleResize = () => {
       const w = window.innerWidth;
@@ -198,11 +218,8 @@ export default function App() {
       canvas.height = h;
       G.canvasW = w;
       G.canvasH = h;
-      // If idle/falling moving block, keep it on screen? 
-      // Simplified: Just ensure stack is centered if we were to support that, but currently stack is absolute positioned X=coords.
-      // We might want to re-center the base stack if it's the very beginning.
       if (G.stack.length === 0) G.stack.push({ x: w/2, width: G.baseWidth });
-      else if (G.stack.length === 1 && !G.started) G.stack[0].x = w/2;
+      else if (G.stack.length === 1 && !G.running) G.stack[0].x = w/2;
     };
     window.addEventListener('resize', handleResize);
     handleResize();
@@ -213,11 +230,7 @@ export default function App() {
         // Ensure canvas matches internal state if something got desynced or on first run
         if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 
-        const grad = ctx.createLinearGradient(0, 0, w * 0.5, h);
-        grad.addColorStop(0, `hsl(${G.baseHue || 15}, 40%, 85%)`);
-        grad.addColorStop(0.5, `hsl(${((G.baseHue || 15) + 30) % 360}, 45%, 82%)`);
-        grad.addColorStop(1, `hsl(${((G.baseHue || 15) + 60) % 360}, 40%, 80%)`);
-        ctx.fillStyle = grad;
+        ctx.fillStyle = updateGradient(w, h, G.baseHue || 15);
         ctx.fillRect(0, 0, w, h);
         
         if (G.running) {
@@ -252,12 +265,24 @@ export default function App() {
           }
           ctx.globalAlpha = 1;
           
-          const getY = (i: number) => h - 100 - i * (G.barHeight + G.gap) + G.scroll;
-          const drawBar = (x: number, y: number, bw: number, i: number) => { ctx.fillStyle = `hsl(${(G.baseHue + i * 6) % 360}, 55%, 72%)`; ctx.fillRect(x - bw/2, y, bw, G.barHeight); };
-          
-          for (let i = 0; i < G.stack.length; i++) { const b = G.stack[i], y = getY(i); if (y > h + 50 || y < -G.barHeight - 50) continue; drawBar(b.x, y, b.width, i); }
-          if (G.moving) { const y = getY(G.stack.length) - G.moving.floatY; drawBar(G.moving.x, y, G.moving.width, G.stack.length);
-            if (!G.over) { ctx.strokeStyle = `hsla(${G.baseHue}, 30%, 60%, 0.25)`; ctx.lineWidth = 1; ctx.setLineDash([6, 6]); ctx.beginPath(); ctx.moveTo(G.moving.x, y + G.barHeight); ctx.lineTo(G.moving.x, h); ctx.stroke(); ctx.setLineDash([]); }
+          // Hoisted calculation
+          const getBaseY = h - 100 + G.scroll;
+
+          for (let i = 0; i < G.stack.length; i++) { 
+              const b = G.stack[i];
+              const y = getBaseY - i * (G.barHeight + G.gap); 
+              if (y > h + 50 || y < -G.barHeight - 50) continue; 
+              drawBar(b.x, y, b.width, i, G.baseHue); 
+          }
+          if (G.moving) { 
+              const y = getBaseY - G.stack.length * (G.barHeight + G.gap) - G.moving.floatY; 
+              drawBar(G.moving.x, y, G.moving.width, G.stack.length, G.baseHue);
+              if (!G.over) { 
+                  ctx.strokeStyle = `hsla(${G.baseHue}, 30%, 60%, 0.25)`; ctx.lineWidth = 1; 
+                  ctx.setLineDash([6, 6]); ctx.beginPath(); 
+                  ctx.moveTo(G.moving.x, y + G.barHeight); ctx.lineTo(G.moving.x, h); ctx.stroke(); 
+                  ctx.setLineDash([]); 
+              }
           }
           
           for (let i = G.falling.length - 1; i >= 0; i--) { const p = G.falling[i]; p.vy += 0.6; p.y += p.vy; p.rot += p.vr; ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.globalAlpha = Math.max(0, 1 - p.vy/25); ctx.fillStyle = p.color; ctx.fillRect(-p.width/2, -G.barHeight/2, p.width, G.barHeight); ctx.restore(); if (p.y > h + 150) G.falling.splice(i, 1); }
